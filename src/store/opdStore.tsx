@@ -426,21 +426,31 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: cleanEmail, password }),
         });
-        const data = (await res.json().catch(() => ({}))) as {
-          error?: string;
-          token?: string;
-          user?: {
-            id: string;
-            name: string;
-            email: string;
-            role: UserRole;
-            title: string;
-            department: string;
-            isLeader?: boolean;
-            linkedDoctorId?: string;
-          };
-        };
-        if (!res.ok || !data.token || !data.user) {
+        const contentType = res.headers.get('content-type') ?? '';
+        const isJson = contentType.includes('application/json');
+        const data = isJson
+          ? ((await res.json().catch(() => ({}))) as {
+              error?: string;
+              token?: string;
+              user?: {
+                id: string;
+                name: string;
+                email: string;
+                role: UserRole;
+                title: string;
+                department: string;
+                isLeader?: boolean;
+                linkedDoctorId?: string;
+              };
+            })
+          : {};
+        if (!res.ok || !isJson || !data.token || !data.user) {
+          if (!isJson && (res.status === 404 || res.status === 405 || res.status >= 500)) {
+            return {
+              ok: false,
+              error: `Backend auth server is unavailable on this URL (HTTP ${res.status}). Open the Development App URL or re-publish the app so the server runs.`,
+            };
+          }
           appendAudit(
             { id: 'anonymous', name: cleanEmail, role: 'patient' },
             res.status === 429 ? 'LOGIN_LOCKED' : 'LOGIN_FAILED',
@@ -451,7 +461,10 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
               : `Rejected unauthorized sign-in attempt for ${cleanEmail}.`,
             'warning'
           );
-          return { ok: false, error: data.error ?? 'Access denied. Invalid team credentials.' };
+          return {
+            ok: false,
+            error: data.error ?? `Access denied (HTTP ${res.status}). Invalid team credentials.`,
+          };
         }
         applyVerifiedServerSession(
           data.token,
