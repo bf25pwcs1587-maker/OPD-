@@ -1,0 +1,6 @@
+{
+  "name": "PulseCare OPD",
+  "description": "A secure, responsive Outpatient Department (OPD) management system engineered for clinics and university healthcare software engineering projects, featuring triage queuing, EHR consultations, e-prescriptions, billing, pharmacy, lab orders, and verifiable SHA-256 audit logging.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
