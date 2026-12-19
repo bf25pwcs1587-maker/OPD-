@@ -4,6 +4,7 @@ import { useOpd } from '../../store/opdStore';
 import { formatShortTime } from '../../utils/clinical';
 import { ROLE_LABELS, ROLE_PERMISSIONS, verifyAuditChain, type AuditVerificationResult } from '../../utils/security';
 import type { UserRole } from '../../types/opd';
+import { TeamAccessPanel } from './TeamAccessPanel';
 
 const ROLES_LIST: UserRole[] = ['admin', 'doctor', 'receptionist', 'pharmacist', 'patient'];
 
@@ -121,8 +122,8 @@ export function SecurityAuditView() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-[#111A1E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-500">Credential Hashing</p>
-          <p className="font-display text-sm font-bold text-slate-900 dark:text-white mt-1">PBKDF2-SHA256</p>
-          <p className="text-[11px] text-slate-500 mt-0.5">Salted · 100,000 iterations</p>
+          <p className="font-display text-sm font-bold text-slate-900 dark:text-white mt-1">Server scrypt</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">6-member strict allowlist</p>
         </div>
         <div className="bg-white dark:bg-[#111A1E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-500">Session Storage</p>
@@ -140,6 +141,9 @@ export function SecurityAuditView() {
           <p className="text-[11px] text-slate-500 mt-0.5">Append-only chain</p>
         </div>
       </div>
+
+      {/* Group Leader only: 6-member authorized access management */}
+      <TeamAccessPanel />
 
       {/* Audit Log Table */}
       <section className="bg-white dark:bg-[#111A1E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">

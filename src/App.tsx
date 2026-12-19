@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthScreen } from './components/AuthScreen';
+import { PublicBookingScreen } from './components/PublicBookingScreen';
 import { Layout } from './components/Layout';
 import { DashboardView } from './components/views/DashboardView';
 import { QueueView } from './components/views/QueueView';
@@ -16,6 +18,13 @@ import { canAccessSection } from './utils/security';
 
 function AppShell() {
   const { ready, session, activeSection } = useOpd();
+  const [showPublicBooking, setShowPublicBooking] = useState<boolean>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('book') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   if (!ready) {
     return (
@@ -28,7 +37,36 @@ function AppShell() {
   }
 
   if (!session) {
-    return <AuthScreen />;
+    if (showPublicBooking) {
+      return (
+        <PublicBookingScreen
+          onBackToLogin={() => {
+            setShowPublicBooking(false);
+            try {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('book');
+              window.history.replaceState({}, '', url.toString());
+            } catch {
+              // ignore
+            }
+          }}
+        />
+      );
+    }
+    return (
+      <AuthScreen
+        onOpenPublicBooking={() => {
+          setShowPublicBooking(true);
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.set('book', '1');
+            window.history.replaceState({}, '', url.toString());
+          } catch {
+            // ignore
+          }
+        }}
+      />
+    );
   }
 
   const effectiveSection = canAccessSection(session.role, activeSection) ? activeSection : 'dashboard';

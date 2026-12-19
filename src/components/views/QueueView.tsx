@@ -2,7 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { Clock, Plus, Printer, Search, Stethoscope, X } from 'lucide-react';
 import { useOpd } from '../../store/opdStore';
 import type { QueueEntry, QueueStatus, TriagePriority } from '../../types/opd';
-import { estimateWaitMinutes, formatShortTime, sortQueueEntries } from '../../utils/clinical';
+import { estimateWaitMinutes, formatShortTime } from '../../utils/clinical';
+import { PriorityFirstTriageStrategy, StrictFifoTriageStrategy, TriageQueueSorter } from '../../utils/patterns';
 import { canPerformAction } from '../../utils/security';
 
 const PRIORITY_STYLES: Record<TriagePriority, string> = {
@@ -20,7 +21,7 @@ const STATUS_FILTERS: Array<{ id: 'all' | QueueStatus; label: string }> = [
 ];
 
 export function QueueView() {
-  const { db, session, checkInToQueue, updateQueueStatus, openConsultationForQueue } = useOpd();
+  const { db, session, triageMode, setTriageMode, checkInToQueue, updateQueueStatus, openConsultationForQueue } = useOpd();
   const [statusFilter, setStatusFilter] = useState<'all' | QueueStatus>('all');
   const [deptFilter, setDeptFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
@@ -39,11 +40,19 @@ export function QueueView() {
     [db]
   );
 
+  const sorter = useMemo(
+    () =>
+      new TriageQueueSorter(
+        triageMode === 'priority_first' ? new PriorityFirstTriageStrategy() : new StrictFifoTriageStrategy()
+      ),
+    [triageMode]
+  );
+
   const filteredQueue = useMemo(() => {
     if (!db || !session) return [];
     const isPatient = session.role === 'patient';
     const q = search.trim().toLowerCase();
-    return sortQueueEntries(
+    return sorter.order(
       db.queue.filter((entry) => {
         if (isPatient && entry.patientId !== session.linkedPatientId) return false;
         if (statusFilter !== 'all' && entry.status !== statusFilter) return false;
@@ -55,7 +64,7 @@ export function QueueView() {
         return true;
       })
     );
-  }, [db, session, statusFilter, deptFilter, search]);
+  }, [db, session, sorter, statusFilter, deptFilter, search]);
 
   if (!db || !session) return null;
 
@@ -91,7 +100,7 @@ export function QueueView() {
   }
 
   function handleCallNext() {
-    const next = sortQueueEntries(db!.queue.filter((e) => e.status === 'waiting'))[0];
+    const next = sorter.order(db!.queue.filter((e) => e.status === 'waiting'))[0];
     if (!next) return;
     updateQueueStatus(next.id, 'in_consultation');
   }
@@ -106,7 +115,9 @@ export function QueueView() {
             Live OPD Queue
           </h2>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-            Priority triage ordering: Emergency, Urgent, then Routine FIFO.
+            {triageMode === 'priority_first'
+              ? 'Priority-First strategy: Emergency, Urgent, then Routine FIFO.'
+              : 'Strict FIFO strategy: ordered strictly by arrival time.'}
           </p>
         </div>
         {canManage && (
@@ -172,6 +183,15 @@ export function QueueView() {
             {departments.map((d) => (
               <option key={d} value={d}>{d}</option>
             ))}
+          </select>
+          <select
+            value={triageMode}
+            onChange={(e) => setTriageMode(e.target.value as 'priority_first' | 'strict_fifo')}
+            aria-label="Select triage sorting strategy"
+            className="h-9 px-3 rounded-lg border border-teal-300 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 text-xs font-semibold text-teal-800 dark:text-teal-200 focus:outline-none focus:ring-2 focus:ring-[#0B6E69]/40"
+          >
+            <option value="priority_first">Strategy: Priority First</option>
+            <option value="strict_fifo">Strategy: Strict FIFO</option>
           </select>
         </div>
       </div>

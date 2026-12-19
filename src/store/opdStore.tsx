@@ -17,33 +17,32 @@ import type {
   PaymentMethod,
   QueueEntry,
   QueueStatus,
-  StaffAccount,
   TriagePriority,
   UserRole,
   Vitals,
 } from '../types/opd';
 import { buildSeedDatabase } from '../data/seed';
-import { calculateInvoiceTotals, hasAppointmentConflict, LAB_TEST_CATALOG } from '../utils/clinical';
+import { hasAppointmentConflict, LAB_TEST_CATALOG } from '../utils/clinical';
+import {
+  OpdRecordFactory,
+  QueueStateMachine,
+  VaultStorageAdapter,
+} from '../utils/patterns';
 import {
   canAccessSection,
   canPerformAction,
   computeAuditEntryHash,
-  formatInvoiceNumber,
-  formatMrn,
-  formatTokenNumber,
   generateId,
-  generateSessionToken,
-  hashPassword,
   isValidEmail,
   sanitizeText,
   validatePasswordStrength,
   validatePatientInput,
-  verifyPassword,
 } from '../utils/security';
 
 const STORAGE_KEY = 'pulsecare_opd_db_v1';
 const THEME_KEY = 'pulsecare_opd_theme';
 const SESSION_TIMEOUT_MS = 15 * 60 * 1000; // 15-minute idle lock
+const vaultAdapter = new VaultStorageAdapter(STORAGE_KEY);
 
 interface ActionResult<T = void> {
   ok: boolean;
@@ -102,14 +101,19 @@ interface OpdContextValue {
   activeSection: NavSection;
   selectedConsultQueueId: string | null;
   darkMode: boolean;
+  triageMode: 'priority_first' | 'strict_fifo';
+  setTriageMode: (mode: 'priority_first' | 'strict_fifo') => void;
   toast: ToastMessage | null;
   dismissToast: () => void;
   toggleDarkMode: () => void;
   navigate: (section: NavSection) => void;
   openConsultationForQueue: (queueId: string) => void;
+  authConfigured: boolean | null;
+  authEnvLocked: boolean;
+  authToken: string | null;
+  isGroupLeader: boolean;
+  setupTeamAccess: (password: string) => Promise<ActionResult>;
   signInWithCredentials: (email: string, password: string) => Promise<ActionResult>;
-  quickSignInRole: (role: UserRole) => Promise<ActionResult>;
-  createLocalAccount: (name: string, email: string, password: string, role: UserRole) => Promise<ActionResult>;
   signOut: () => void;
   registerPatient: (payload: RegisterPatientPayload) => ActionResult<Patient>;
   updatePatient: (id: string, updates: Partial<Pick<Patient, 'fullName' | 'age' | 'gender' | 'phone' | 'email' | 'address' | 'bloodGroup' | 'allergies' | 'emergencyContact'>>) => ActionResult;
@@ -132,34 +136,25 @@ interface OpdContextValue {
 const OpdContext = createContext<OpdContextValue | null>(null);
 
 function loadStoredDb(): OpdDatabase | null {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as OpdDatabase;
-    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.patients) || !Array.isArray(parsed.accounts)) {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
+  return vaultAdapter.load();
 }
 
 function saveStoredDb(db: OpdDatabase): void {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
-  } catch {
-    // Handle storage quota gracefully
-  }
+  vaultAdapter.save(db);
 }
 
 export function OpdProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
   const [db, setDb] = useState<OpdDatabase | null>(null);
-  // Active session token lives strictly in React memory — never localStorage/sessionStorage
+  // Active server-verified session token lives strictly in React memory — never localStorage/sessionStorage
   const [session, setSession] = useState<ActiveSession | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authConfigured, setAuthConfigured] = useState<boolean | null>(null);
+  const [authEnvLocked, setAuthEnvLocked] = useState(false);
+  const [isGroupLeader, setIsGroupLeader] = useState(false);
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [selectedConsultQueueId, setSelectedConsultQueueId] = useState<string | null>(null);
+  const [triageMode, setTriageMode] = useState<'priority_first' | 'strict_fifo'>('priority_first');
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -196,7 +191,7 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
 
   const toggleDarkMode = useCallback(() => setDarkMode((d) => !d), []);
 
-  // Hydrate database on startup; honor ?autostart=1 to enter directly as Clinic Admin
+  // Hydrate local clinic store & check server lock status; NO URL auto-login bypass allowed
   useEffect(() => {
     let cancelled = false;
     async function init() {
@@ -205,29 +200,24 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
         loaded = await buildSeedDatabase();
         saveStoredDb(loaded);
       }
-      if (cancelled) return;
-      setDb(loaded);
+      if (!cancelled) setDb(loaded);
 
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('autostart') === '1') {
-        const adminAccount = loaded.accounts.find((a) => a.role === 'admin') ?? loaded.accounts[0];
-        if (adminAccount) {
-          setSession({
-            userId: adminAccount.id,
-            name: adminAccount.name,
-            email: adminAccount.email,
-            role: adminAccount.role,
-            title: adminAccount.title,
-            department: adminAccount.department,
-            linkedDoctorId: adminAccount.linkedDoctorId,
-            linkedPatientId: adminAccount.linkedPatientId,
-            sessionToken: generateSessionToken(),
-            startedAt: Date.now(),
-            lastActivityAt: Date.now(),
-          });
+      try {
+        const res = await fetch('/api/auth/status', { cache: 'no-store' });
+        if (res.ok) {
+          const data = (await res.json()) as { configured?: boolean; envLocked?: boolean };
+          if (!cancelled) {
+            setAuthConfigured(Boolean(data.configured));
+            setAuthEnvLocked(Boolean(data.envLocked));
+          }
+        } else if (!cancelled) {
+          setAuthConfigured(true);
         }
+      } catch {
+        if (!cancelled) setAuthConfigured(true);
       }
-      setReady(true);
+
+      if (!cancelled) setReady(true);
     }
     init();
     return () => {
@@ -243,6 +233,14 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
     };
     const interval = window.setInterval(() => {
       if (Date.now() - session.lastActivityAt > SESSION_TIMEOUT_MS) {
+        if (authToken) {
+          void fetch('/api/auth/logout', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${authToken}` },
+          }).catch(() => {});
+        }
+        setAuthToken(null);
+        setIsGroupLeader(false);
         setSession(null);
         notify('Session locked after 15 minutes of inactivity.', 'info');
       }
@@ -254,7 +252,7 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('pointerdown', touch);
       window.removeEventListener('keydown', touch);
     };
-  }, [session, notify]);
+  }, [authToken, session, notify]);
 
   // Append a SHA-256 hash-chained audit entry asynchronously (serialized via promise queue)
   const appendAudit = useCallback(
@@ -331,126 +329,151 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
     [session, notify]
   );
 
-  const startSessionForAccount = useCallback(
-    (account: StaffAccount, note?: string) => {
+  const applyVerifiedServerSession = useCallback(
+    (
+      token: string,
+      user: {
+        id: string;
+        name: string;
+        email: string;
+        role: UserRole;
+        title: string;
+        department: string;
+        isLeader?: boolean;
+        linkedDoctorId?: string;
+      },
+      auditNote: string
+    ) => {
       const now = Date.now();
-      const newSession: ActiveSession = {
-        userId: account.id,
-        name: account.name,
-        email: account.email,
-        role: account.role,
-        title: account.title,
-        department: account.department,
-        linkedDoctorId: account.linkedDoctorId,
-        linkedPatientId: account.linkedPatientId,
-        sessionToken: generateSessionToken(),
+      setAuthToken(token);
+      setIsGroupLeader(Boolean(user.isLeader));
+      setSession({
+        userId: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        title: user.title,
+        department: user.department,
+        linkedDoctorId: user.linkedDoctorId,
+        sessionToken: token,
         startedAt: now,
         lastActivityAt: now,
-      };
-      setSession(newSession);
+      });
       setActiveSection('dashboard');
-      commitDb((prev) => ({
-        ...prev,
-        accounts: prev.accounts.map((a) =>
-          a.id === account.id ? { ...a, lastLoginAt: new Date().toISOString() } : a
-        ),
-      }));
       appendAudit(
-        { id: account.id, name: account.name, role: account.role },
+        { id: user.id, name: user.name, role: user.role },
         'LOGIN',
         'auth',
-        account.id,
-        note ?? `${account.name} signed in as ${account.role}.`,
+        user.id,
+        auditNote,
         'security'
       );
     },
-    [commitDb, appendAudit]
+    [appendAudit]
+  );
+
+  const setupTeamAccess = useCallback(
+    async (password: string): Promise<ActionResult> => {
+      const pwCheck = validatePasswordStrength(password);
+      if (!pwCheck.valid) return { ok: false, error: pwCheck.message };
+      try {
+        const res = await fetch('/api/auth/setup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          token?: string;
+          user?: {
+            id: string;
+            name: string;
+            email: string;
+            role: UserRole;
+            title: string;
+            department: string;
+            isLeader?: boolean;
+            linkedDoctorId?: string;
+          };
+        };
+        if (!res.ok || !data.token || !data.user) {
+          return { ok: false, error: data.error ?? 'Could not initialize team lock.' };
+        }
+        setAuthConfigured(true);
+        applyVerifiedServerSession(
+          data.token,
+          data.user,
+          `${data.user.name} locked PulseCare OPD with a server-side scrypt team password.`
+        );
+        notify('Workspace locked for your 6-member team.');
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Could not reach the authentication server.' };
+      }
+    },
+    [applyVerifiedServerSession, notify]
   );
 
   const signInWithCredentials = useCallback(
     async (email: string, password: string): Promise<ActionResult> => {
-      const current = dbRef.current;
-      if (!current) return { ok: false, error: 'Database is still initializing.' };
       const cleanEmail = email.trim().toLowerCase();
       if (!isValidEmail(cleanEmail) || password.length === 0) {
-        return { ok: false, error: 'Please enter a valid email address and password.' };
+        return { ok: false, error: 'Please enter a valid team email address and password.' };
       }
-      const account = current.accounts.find((a) => a.email.toLowerCase() === cleanEmail);
-      if (!account) {
-        return { ok: false, error: 'Invalid email or password.' };
-      }
-      const valid = await verifyPassword(password, account.salt, account.passwordHash);
-      if (!valid) {
-        appendAudit(
-          { id: 'anonymous', name: cleanEmail, role: 'patient' },
-          'LOGIN_FAILED',
-          'auth',
-          account.id,
-          `Failed sign-in attempt for ${cleanEmail}.`,
-          'warning'
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail, password }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          token?: string;
+          user?: {
+            id: string;
+            name: string;
+            email: string;
+            role: UserRole;
+            title: string;
+            department: string;
+            isLeader?: boolean;
+            linkedDoctorId?: string;
+          };
+        };
+        if (!res.ok || !data.token || !data.user) {
+          appendAudit(
+            { id: 'anonymous', name: cleanEmail, role: 'patient' },
+            res.status === 429 ? 'LOGIN_LOCKED' : 'LOGIN_FAILED',
+            'auth',
+            'server_gate',
+            res.status === 429
+              ? `Blocked sign-in attempt for ${cleanEmail} (server lockout active).`
+              : `Rejected unauthorized sign-in attempt for ${cleanEmail}.`,
+            'warning'
+          );
+          return { ok: false, error: data.error ?? 'Access denied. Invalid team credentials.' };
+        }
+        applyVerifiedServerSession(
+          data.token,
+          data.user,
+          `${data.user.name} authenticated via server-verified scrypt credentials.`
         );
-        return { ok: false, error: 'Invalid email or password.' };
+        notify(`Welcome back, ${data.user.name}.`);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Could not reach the authentication server.' };
       }
-      startSessionForAccount(account, `${account.name} authenticated with PBKDF2-SHA256 credentials.`);
-      notify(`Welcome back, ${account.name}.`);
-      return { ok: true };
     },
-    [appendAudit, notify, startSessionForAccount]
-  );
-
-  const quickSignInRole = useCallback(
-    async (role: UserRole): Promise<ActionResult> => {
-      const current = dbRef.current;
-      if (!current) return { ok: false, error: 'Database is still initializing.' };
-      const account = current.accounts.find((a) => a.role === role);
-      if (!account) return { ok: false, error: 'Role account unavailable.' };
-      startSessionForAccount(account, `${account.name} entered workspace via role switch (${role}).`);
-      notify(`Signed in as ${account.name}.`);
-      return { ok: true };
-    },
-    [notify, startSessionForAccount]
-  );
-
-  const createLocalAccount = useCallback(
-    async (name: string, email: string, password: string, role: UserRole): Promise<ActionResult> => {
-      const current = dbRef.current;
-      if (!current) return { ok: false, error: 'Database is still initializing.' };
-      const cleanName = sanitizeText(name, 80);
-      const cleanEmail = email.trim().toLowerCase();
-      if (cleanName.length < 2) return { ok: false, error: 'Please enter your full name.' };
-      if (!isValidEmail(cleanEmail)) return { ok: false, error: 'Please enter a valid email address.' };
-      const pwCheck = validatePasswordStrength(password);
-      if (!pwCheck.valid) return { ok: false, error: pwCheck.message };
-      if (current.accounts.some((a) => a.email.toLowerCase() === cleanEmail)) {
-        return { ok: false, error: 'An account with this email already exists.' };
-      }
-      // Restrict self-registration away from privileged admin role
-      const safeRole: UserRole = role === 'admin' ? 'patient' : role;
-      const salt = generateId('salt');
-      const passwordHash = await hashPassword(password, salt);
-      const account: StaffAccount = {
-        id: generateId('usr'),
-        name: cleanName,
-        email: cleanEmail,
-        role: safeRole,
-        title: safeRole === 'patient' ? 'Outpatient Portal Member' : `${safeRole[0].toUpperCase()}${safeRole.slice(1)} Staff`,
-        department: safeRole === 'patient' ? 'Outpatient' : 'General',
-        salt,
-        passwordHash,
-        createdAt: new Date().toISOString(),
-      };
-      commitDb((prev) => ({
-        ...prev,
-        accounts: [...prev.accounts, account],
-      }));
-      startSessionForAccount(account, `Created new local account for ${cleanName} (${safeRole}).`);
-      notify(`Account created and signed in as ${cleanName}.`);
-      return { ok: true };
-    },
-    [commitDb, notify, startSessionForAccount]
+    [appendAudit, applyVerifiedServerSession, notify]
   );
 
   const signOut = useCallback(() => {
+    if (authToken) {
+      void fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => {});
+    }
     if (session) {
       appendAudit(
         { id: session.userId, name: session.name, role: session.role },
@@ -461,9 +484,11 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
         'security'
       );
     }
+    setAuthToken(null);
+    setIsGroupLeader(false);
     setSession(null);
     setActiveSection('dashboard');
-  }, [appendAudit, session]);
+  }, [appendAudit, authToken, session]);
 
   const registerPatient = useCallback(
     (payload: RegisterPatientPayload): ActionResult<Patient> => {
@@ -478,44 +503,37 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
       if (!current) return { ok: false, error: 'Store unavailable.' };
 
       const nowIso = new Date().toISOString();
-      const mrn = formatMrn(current.counters.mrn);
-      const newPatient: Patient = {
-        id: generateId('pat'),
-        mrn,
-        fullName: sanitizeText(payload.fullName, 100),
-        age: Math.round(payload.age),
+      const newPatient = OpdRecordFactory.createPatient({
+        mrnSeq: current.counters.mrn,
+        fullName: payload.fullName,
+        age: payload.age,
         gender: payload.gender,
-        phone: sanitizeText(payload.phone, 24),
-        cnicOrId: sanitizeText(payload.cnicOrId ?? '', 30),
-        email: sanitizeText(payload.email ?? '', 120),
-        address: sanitizeText(payload.address ?? '', 200),
+        phone: payload.phone,
+        cnicOrId: payload.cnicOrId,
+        email: payload.email,
+        address: payload.address,
         bloodGroup: payload.bloodGroup,
-        allergies: sanitizeText(payload.allergies ?? 'None known', 160) || 'None known',
-        emergencyContact: sanitizeText(payload.emergencyContact ?? '', 80),
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
+        allergies: payload.allergies,
+        emergencyContact: payload.emergencyContact,
+        nowIso,
+      });
 
       let createdQueue: QueueEntry | undefined;
       let nextTokenSeq = current.counters.token;
       if (payload.checkInDoctorId) {
         const doc = current.doctors.find((d) => d.id === payload.checkInDoctorId);
         if (doc) {
-          createdQueue = {
-            id: generateId('q'),
-            tokenNumber: formatTokenNumber(doc.department, nextTokenSeq),
-            patientId: newPatient.id,
-            patientName: newPatient.fullName,
-            mrn: newPatient.mrn,
+          createdQueue = OpdRecordFactory.createQueueEntry({
+            tokenSeq: nextTokenSeq,
+            patient: newPatient,
             doctorId: doc.id,
             doctorName: doc.name,
             department: doc.department,
-            priority: payload.checkInPriority ?? 'routine',
-            status: 'waiting',
-            complaint: sanitizeText(payload.checkInComplaint ?? 'OPD Consultation', 200) || 'OPD Consultation',
             room: doc.room,
-            checkedInAt: nowIso,
-          };
+            priority: payload.checkInPriority ?? 'routine',
+            complaint: payload.checkInComplaint ?? 'OPD Consultation',
+            nowIso,
+          });
           nextTokenSeq += 1;
         }
       }
@@ -617,22 +635,17 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
       const doctor = current.doctors.find((d) => d.id === doctorId);
       if (!patient || !doctor) return { ok: false, error: 'Select a valid patient and doctor.' };
 
-      const entry: QueueEntry = {
-        id: generateId('q'),
-        tokenNumber: formatTokenNumber(doctor.department, current.counters.token),
-        patientId: patient.id,
-        patientName: patient.fullName,
-        mrn: patient.mrn,
+      const entry = OpdRecordFactory.createQueueEntry({
+        tokenSeq: current.counters.token,
+        patient,
         doctorId: doctor.id,
         doctorName: doctor.name,
         department: doctor.department,
-        priority,
-        status: 'waiting',
-        complaint: sanitizeText(complaint, 200) || 'General OPD Consultation',
         room: doctor.room,
-        checkedInAt: new Date().toISOString(),
+        priority,
+        complaint: complaint || 'General OPD Consultation',
         appointmentId,
-      };
+      });
 
       commitDb((prev) => ({
         ...prev,
@@ -665,6 +678,11 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
       const current = dbRef.current;
       const target = current?.queue.find((q) => q.id === queueId);
       if (!target) return { ok: false, error: 'Queue entry not found.' };
+
+      const transition = QueueStateMachine.canTransition(target.status, status);
+      if (!transition.allowed) {
+        return { ok: false, error: transition.reason ?? 'Invalid queue status transition.' };
+      }
 
       const nowIso = new Date().toISOString();
       commitDb((prev) => ({
@@ -865,24 +883,16 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
         });
       }
 
-      const totals = calculateInvoiceTotals(lineItems, payload.discountPercent ?? 0, 0);
-      const invoice: Invoice = {
-        id: generateId('inv'),
-        invoiceNumber: formatInvoiceNumber(current.counters.invoice),
-        patientId: patient.id,
-        patientName: patient.fullName,
-        mrn: patient.mrn,
+      const invoice = OpdRecordFactory.createInvoice({
+        invoiceSeq: current.counters.invoice,
+        patient,
         doctorName: doctor.name,
         consultationId: consultation.id,
         items: lineItems,
-        subtotal: totals.subtotal,
         discountPercent: payload.discountPercent ?? 0,
         taxPercent: 0,
-        totalAmount: totals.totalAmount,
-        amountPaid: 0,
-        status: 'unpaid',
-        issuedAt: nowIso,
-      };
+        nowIso,
+      });
 
       commitDb((prev) => ({
         ...prev,
@@ -1142,14 +1152,19 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
       activeSection,
       selectedConsultQueueId,
       darkMode,
+      triageMode,
+      setTriageMode,
       toast,
       dismissToast,
       toggleDarkMode,
       navigate,
       openConsultationForQueue,
+      authConfigured,
+      authEnvLocked,
+      authToken,
+      isGroupLeader,
+      setupTeamAccess,
       signInWithCredentials,
-      quickSignInRole,
-      createLocalAccount,
       signOut,
       registerPatient,
       updatePatient,
@@ -1175,14 +1190,18 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
       activeSection,
       selectedConsultQueueId,
       darkMode,
+      triageMode,
       toast,
       dismissToast,
       toggleDarkMode,
       navigate,
       openConsultationForQueue,
+      authConfigured,
+      authEnvLocked,
+      authToken,
+      isGroupLeader,
+      setupTeamAccess,
       signInWithCredentials,
-      quickSignInRole,
-      createLocalAccount,
       signOut,
       registerPatient,
       updatePatient,

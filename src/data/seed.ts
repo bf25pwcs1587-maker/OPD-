@@ -13,7 +13,7 @@ import type {
   TeamMember,
 } from '../types/opd';
 import { getTodayDateString } from '../utils/clinical';
-import { computeAuditEntryHash, hashPassword } from '../utils/security';
+import { computeAuditEntryHash } from '../utils/security';
 
 export const HERO_CLINIC_IMAGE = '/src/assets/images/pulsecare_hero_clinic_1797661847615.jpg';
 
@@ -159,73 +159,9 @@ function minsAgoIso(mins: number): string {
 export async function buildSeedDatabase(): Promise<OpdDatabase> {
   const today = getTodayDateString();
 
-  // Real salted PBKDF2-SHA256 hashes for demo accounts (default password documented in Sign-In screen: PulseCare2026)
-  const adminHash = await hashPassword('PulseCare2026', 'salt_admin_tm');
-  const doctorHash = await hashPassword('PulseCare2026', 'salt_doc_sana');
-  const receptionHash = await hashPassword('PulseCare2026', 'salt_rec_manzar');
-  const pharmHash = await hashPassword('PulseCare2026', 'salt_pharm_shifa');
-  const patientHash = await hashPassword('PulseCare2026', 'salt_pat_usman');
-
-  const accounts: StaffAccount[] = [
-    {
-      id: 'usr_admin',
-      name: 'Talha Mahmood',
-      email: 'admin@pulsecare.opd',
-      role: 'admin',
-      title: 'Clinic Administrator & Lead',
-      department: 'Administration',
-      salt: 'salt_admin_tm',
-      passwordHash: adminHash,
-      createdAt: hoursAgoIso(720),
-    },
-    {
-      id: 'usr_doctor',
-      name: 'Dr. Sana Afridi',
-      email: 'doctor@pulsecare.opd',
-      role: 'doctor',
-      title: 'Senior Consultant Physician',
-      department: 'General Medicine',
-      linkedDoctorId: 'doc_sana',
-      avatarUrl: '/src/assets/images/doctor_female_portrait_1797661847923.jpg',
-      salt: 'salt_doc_sana',
-      passwordHash: doctorHash,
-      createdAt: hoursAgoIso(700),
-    },
-    {
-      id: 'usr_reception',
-      name: 'Manzar Ali',
-      email: 'desk@pulsecare.opd',
-      role: 'receptionist',
-      title: 'OPD Front Desk Coordinator',
-      department: 'Reception & Triage',
-      salt: 'salt_rec_manzar',
-      passwordHash: receptionHash,
-      createdAt: hoursAgoIso(650),
-    },
-    {
-      id: 'usr_pharmacy',
-      name: 'Shifa Khan',
-      email: 'pharmacy@pulsecare.opd',
-      role: 'pharmacist',
-      title: 'Lead Pharmacist & Lab Desk',
-      department: 'Pharmacy & Diagnostics',
-      salt: 'salt_pharm_shifa',
-      passwordHash: pharmHash,
-      createdAt: hoursAgoIso(620),
-    },
-    {
-      id: 'usr_patient',
-      name: 'Usman Raza',
-      email: 'patient@pulsecare.opd',
-      role: 'patient',
-      title: 'Registered Patient',
-      department: 'Outpatient',
-      linkedPatientId: 'pat_1001',
-      salt: 'salt_pat_usman',
-      passwordHash: patientHash,
-      createdAt: hoursAgoIso(240),
-    },
-  ];
+  // Accounts and credential hashes are managed exclusively on the server (server.ts)
+  // so no passwords or hashes are ever shipped in the client JavaScript bundle.
+  const accounts: StaffAccount[] = [];
 
   const patients: Patient[] = [
     {
