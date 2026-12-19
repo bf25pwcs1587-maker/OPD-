@@ -2,6 +2,11 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { KeyRound, ShieldCheck, Users } from 'lucide-react';
 import { useOpd } from '../../store/opdStore';
 import { ROLE_LABELS } from '../../utils/security';
+import {
+  listLocalTeamMembers,
+  rotateLocalTeamPassword,
+  setLocalMemberPassword,
+} from '../../utils/teamAuthFallback';
 import type { UserRole } from '../../types/opd';
 
 interface MemberRow {
@@ -15,7 +20,7 @@ interface MemberRow {
 }
 
 export function TeamAccessPanel() {
-  const { authToken, isGroupLeader, authEnvLocked } = useOpd();
+  const { authToken, authMode, isGroupLeader, authEnvLocked } = useOpd();
   const [members, setMembers] = useState<MemberRow[]>([]);
   const [editingEmail, setEditingEmail] = useState<string | null>(null);
   const [newPassword, setNewPassword] = useState('');
@@ -25,6 +30,10 @@ export function TeamAccessPanel() {
 
   const loadMembers = useCallback(async () => {
     if (!authToken || !isGroupLeader) return;
+    if (authMode === 'local') {
+      setMembers(listLocalTeamMembers());
+      return;
+    }
     try {
       const res = await fetch('/api/auth/members', {
         headers: { Authorization: `Bearer ${authToken}` },
@@ -35,7 +44,7 @@ export function TeamAccessPanel() {
     } catch {
       // ignore transient error
     }
-  }, [authToken, isGroupLeader]);
+  }, [authMode, authToken, isGroupLeader]);
 
   useEffect(() => {
     void loadMembers();
@@ -47,6 +56,23 @@ export function TeamAccessPanel() {
     setStatusMsg(null);
     setBusy(true);
     try {
+      if (authMode === 'local') {
+        const res = await setLocalMemberPassword(email, newPassword, clearCustom);
+        if (!res.ok) {
+          setStatusMsg({ text: res.error ?? 'Could not update password.', tone: 'err' });
+          return;
+        }
+        setEditingEmail(null);
+        setNewPassword('');
+        setStatusMsg({
+          text: clearCustom
+            ? `Reset ${email} to use the shared team password.`
+            : `Saved personal password for ${email}. Share it privately with them.`,
+          tone: 'ok',
+        });
+        await loadMembers();
+        return;
+      }
       const res = await fetch('/api/auth/member-password', {
         method: 'POST',
         headers: {
@@ -79,6 +105,16 @@ export function TeamAccessPanel() {
     setStatusMsg(null);
     setBusy(true);
     try {
+      if (authMode === 'local') {
+        const res = await rotateLocalTeamPassword(sharedPassword);
+        if (!res.ok) {
+          setStatusMsg({ text: res.error ?? 'Could not update shared password.', tone: 'err' });
+          return;
+        }
+        setSharedPassword('');
+        setStatusMsg({ text: 'Shared team access password updated.', tone: 'ok' });
+        return;
+      }
       const res = await fetch('/api/auth/team-password', {
         method: 'POST',
         headers: {

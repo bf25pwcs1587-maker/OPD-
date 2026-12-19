@@ -13,6 +13,12 @@ import {
 } from 'lucide-react';
 import { useOpd } from '../store/opdStore';
 import { getTodayDateString } from '../utils/clinical';
+import {
+  createLocalPublicAppointment,
+  getLocalBookedSlots,
+  getPublicFallbackDoctors,
+  isMissingApiResponse,
+} from '../utils/teamAuthFallback';
 
 interface PublicDoctor {
   id: string;
@@ -73,6 +79,15 @@ export function PublicBookingScreen({ onBackToLogin }: PublicBookingScreenProps)
     async function loadDoctors() {
       try {
         const res = await fetch('/api/public/doctors', { cache: 'no-store' });
+        if (isMissingApiResponse(res)) {
+          const fallback = getPublicFallbackDoctors();
+          if (!cancelled) {
+            setDoctors(fallback);
+            const firstAvail = fallback.find((d) => d.available) ?? fallback[0];
+            if (firstAvail) setSelectedDoctorId(firstAvail.id);
+          }
+          return;
+        }
         if (!res.ok) throw new Error('Failed to load doctors');
         const data = (await res.json()) as { doctors?: PublicDoctor[] };
         if (!cancelled && Array.isArray(data.doctors)) {
@@ -81,7 +96,12 @@ export function PublicBookingScreen({ onBackToLogin }: PublicBookingScreenProps)
           if (firstAvail) setSelectedDoctorId(firstAvail.id);
         }
       } catch {
-        if (!cancelled) setError('Could not load doctor schedule right now. Please refresh.');
+        const fallback = getPublicFallbackDoctors();
+        if (!cancelled) {
+          setDoctors(fallback);
+          const firstAvail = fallback.find((d) => d.available) ?? fallback[0];
+          if (firstAvail) setSelectedDoctorId(firstAvail.id);
+        }
       } finally {
         if (!cancelled) setLoadingDoctors(false);
       }
@@ -105,12 +125,25 @@ export function PublicBookingScreen({ onBackToLogin }: PublicBookingScreenProps)
       try {
         const params = new URLSearchParams({ doctorId: selectedDoctorId, date });
         const res = await fetch(`/api/public/booked-slots?${params.toString()}`, { cache: 'no-store' });
+        if (isMissingApiResponse(res)) {
+          if (!cancelled) {
+            const localSlots = getLocalBookedSlots(selectedDoctorId, date);
+            setBookedSlots(localSlots);
+            setSlot((prev) => (localSlots.includes(prev) ? '' : prev));
+          }
+          return;
+        }
         if (res.ok) {
           const data = (await res.json()) as { bookedSlots?: string[] };
           if (!cancelled && Array.isArray(data.bookedSlots)) {
             setBookedSlots(data.bookedSlots);
             setSlot((prev) => (data.bookedSlots!.includes(prev) ? '' : prev));
           }
+        }
+      } catch {
+        if (!cancelled) {
+          const localSlots = getLocalBookedSlots(selectedDoctorId, date);
+          setBookedSlots(localSlots);
         }
       } finally {
         if (!cancelled) setLoadingSlots(false);
@@ -150,6 +183,26 @@ export function PublicBookingScreen({ onBackToLogin }: PublicBookingScreenProps)
           reason,
         }),
       });
+      if (isMissingApiResponse(res)) {
+        const localRes = createLocalPublicAppointment({
+          fullName,
+          age: Number(age),
+          gender,
+          phone,
+          allergies,
+          doctorId: selectedDoctor.id,
+          date,
+          slot,
+          reason,
+        });
+        if (!localRes.ok || !localRes.appointment) {
+          setError(localRes.error ?? 'Could not complete booking.');
+          return;
+        }
+        setConfirmation(localRes.appointment);
+        setBookedSlots((prev) => (prev.includes(slot) ? prev : [...prev, slot]));
+        return;
+      }
       const data = (await res.json().catch(() => ({}))) as {
         error?: string;
         appointment?: BookingConfirmation;

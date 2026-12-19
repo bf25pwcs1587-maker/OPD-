@@ -51,7 +51,7 @@ interface AuthScreenProps {
 }
 
 export function AuthScreen({ onOpenPublicBooking }: AuthScreenProps) {
-  const { authConfigured, authEnvLocked, setupTeamAccess, signInWithCredentials, darkMode, toggleDarkMode } = useOpd();
+  const { authConfigured, authEnvLocked, authMode, setupTeamAccess, signInWithCredentials, darkMode, toggleDarkMode } = useOpd();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -317,7 +317,11 @@ export function AuthScreen({ onOpenPublicBooking }: AuthScreenProps) {
 
               <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-400">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Verified server-side with salted scrypt hashing and in-memory session tokens.</span>
+                <span>
+                  {authMode === 'local'
+                    ? 'Locked in this browser using salted PBKDF2-SHA256 hashing and in-memory sessions.'
+                    : 'Verified server-side with salted scrypt hashing and in-memory session tokens.'}
+                </span>
               </div>
             </div>
           </div>

@@ -3,6 +3,10 @@ import { CalendarDays, Globe, Plus, RefreshCw, X } from 'lucide-react';
 import { useOpd } from '../../store/opdStore';
 import { getTodayDateString, hasAppointmentConflict } from '../../utils/clinical';
 import { canPerformAction } from '../../utils/security';
+import {
+  readLocalPublicAppointments,
+  updateLocalPublicAppointmentStatus,
+} from '../../utils/teamAuthFallback';
 import type { Gender } from '../../types/opd';
 
 interface OnlineAppointmentRequest {
@@ -29,6 +33,7 @@ export function AppointmentsView() {
   const {
     db,
     session,
+    authMode,
     authToken,
     registerPatient,
     checkInToQueue,
@@ -70,6 +75,10 @@ export function AppointmentsView() {
 
   const loadOnlineRequests = useCallback(async () => {
     if (!authToken || !canCheckIn) return;
+    if (authMode === 'local') {
+      setOnlineRequests(readLocalPublicAppointments());
+      return;
+    }
     setLoadingOnline(true);
     setOnlineError('');
     try {
@@ -85,7 +94,7 @@ export function AppointmentsView() {
     } finally {
       setLoadingOnline(false);
     }
-  }, [authToken, canCheckIn]);
+  }, [authMode, authToken, canCheckIn]);
 
   useEffect(() => {
     void loadOnlineRequests();
@@ -121,14 +130,18 @@ export function AppointmentsView() {
         setOnlineError(qRes.error ?? 'Could not check patient into queue.');
         return;
       }
-      await fetch(`/api/staff/appointments/${encodeURIComponent(req.id)}/status`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ status: 'checked_in' }),
-      });
+      if (authMode === 'local') {
+        updateLocalPublicAppointmentStatus(req.id, 'checked_in');
+      } else {
+        await fetch(`/api/staff/appointments/${encodeURIComponent(req.id)}/status`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ status: 'checked_in' }),
+        });
+      }
       await loadOnlineRequests();
     } finally {
       setOnlineActionBusy(null);
@@ -140,6 +153,11 @@ export function AppointmentsView() {
     setOnlineActionBusy(req.id);
     setOnlineError('');
     try {
+      if (authMode === 'local') {
+        updateLocalPublicAppointmentStatus(req.id, 'cancelled');
+        await loadOnlineRequests();
+        return;
+      }
       const res = await fetch(`/api/staff/appointments/${encodeURIComponent(req.id)}/status`, {
         method: 'POST',
         headers: {

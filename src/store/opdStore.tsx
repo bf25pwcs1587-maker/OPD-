@@ -38,6 +38,12 @@ import {
   validatePasswordStrength,
   validatePatientInput,
 } from '../utils/security';
+import {
+  isLocalTeamConfigured,
+  isMissingApiResponse,
+  loginLocalTeamMember,
+  setupLocalTeamPassword,
+} from '../utils/teamAuthFallback';
 
 const STORAGE_KEY = 'pulsecare_opd_db_v1';
 const THEME_KEY = 'pulsecare_opd_theme';
@@ -110,6 +116,7 @@ interface OpdContextValue {
   openConsultationForQueue: (queueId: string) => void;
   authConfigured: boolean | null;
   authEnvLocked: boolean;
+  authMode: 'server' | 'local';
   authToken: string | null;
   isGroupLeader: boolean;
   setupTeamAccess: (password: string) => Promise<ActionResult>;
@@ -151,6 +158,7 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authConfigured, setAuthConfigured] = useState<boolean | null>(null);
   const [authEnvLocked, setAuthEnvLocked] = useState(false);
+  const [authMode, setAuthMode] = useState<'server' | 'local'>('server');
   const [isGroupLeader, setIsGroupLeader] = useState(false);
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [selectedConsultQueueId, setSelectedConsultQueueId] = useState<string | null>(null);
@@ -204,17 +212,29 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
 
       try {
         const res = await fetch('/api/auth/status', { cache: 'no-store' });
-        if (res.ok) {
+        if (isMissingApiResponse(res)) {
+          if (!cancelled) {
+            setAuthMode('local');
+            setAuthConfigured(isLocalTeamConfigured());
+            setAuthEnvLocked(false);
+          }
+        } else if (res.ok) {
           const data = (await res.json()) as { configured?: boolean; envLocked?: boolean };
           if (!cancelled) {
+            setAuthMode('server');
             setAuthConfigured(Boolean(data.configured));
             setAuthEnvLocked(Boolean(data.envLocked));
           }
         } else if (!cancelled) {
+          setAuthMode('server');
           setAuthConfigured(true);
         }
       } catch {
-        if (!cancelled) setAuthConfigured(true);
+        if (!cancelled) {
+          setAuthMode('local');
+          setAuthConfigured(isLocalTeamConfigured());
+          setAuthEnvLocked(false);
+        }
       }
 
       if (!cancelled) setReady(true);
@@ -376,12 +396,41 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
     async (password: string): Promise<ActionResult> => {
       const pwCheck = validatePasswordStrength(password);
       if (!pwCheck.valid) return { ok: false, error: pwCheck.message };
+      if (authMode === 'local') {
+        const localRes = await setupLocalTeamPassword(password);
+        if (!localRes.ok || !localRes.token || !localRes.user) {
+          return { ok: false, error: localRes.error ?? 'Could not initialize local team lock.' };
+        }
+        setAuthConfigured(true);
+        applyVerifiedServerSession(
+          localRes.token,
+          localRes.user,
+          `${localRes.user.name} locked PulseCare OPD with PBKDF2-SHA256 browser vault credentials.`
+        );
+        notify('Workspace locked for your 6-member team.');
+        return { ok: true };
+      }
       try {
         const res = await fetch('/api/auth/setup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ password }),
         });
+        if (isMissingApiResponse(res)) {
+          setAuthMode('local');
+          const localRes = await setupLocalTeamPassword(password);
+          if (!localRes.ok || !localRes.token || !localRes.user) {
+            return { ok: false, error: localRes.error ?? 'Could not initialize local team lock.' };
+          }
+          setAuthConfigured(true);
+          applyVerifiedServerSession(
+            localRes.token,
+            localRes.user,
+            `${localRes.user.name} locked PulseCare OPD with PBKDF2-SHA256 browser vault credentials.`
+          );
+          notify('Workspace locked for your 6-member team.');
+          return { ok: true };
+        }
         const data = (await res.json().catch(() => ({}))) as {
           error?: string;
           token?: string;
@@ -408,10 +457,22 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
         notify('Workspace locked for your 6-member team.');
         return { ok: true };
       } catch {
-        return { ok: false, error: 'Could not reach the authentication server.' };
+        setAuthMode('local');
+        const localRes = await setupLocalTeamPassword(password);
+        if (!localRes.ok || !localRes.token || !localRes.user) {
+          return { ok: false, error: localRes.error ?? 'Could not reach the authentication server.' };
+        }
+        setAuthConfigured(true);
+        applyVerifiedServerSession(
+          localRes.token,
+          localRes.user,
+          `${localRes.user.name} locked PulseCare OPD with PBKDF2-SHA256 browser vault credentials.`
+        );
+        notify('Workspace locked for your 6-member team.');
+        return { ok: true };
       }
     },
-    [applyVerifiedServerSession, notify]
+    [applyVerifiedServerSession, authMode, notify]
   );
 
   const signInWithCredentials = useCallback(
@@ -420,12 +481,57 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
       if (!isValidEmail(cleanEmail) || password.length === 0) {
         return { ok: false, error: 'Please enter a valid team email address and password.' };
       }
+      if (authMode === 'local') {
+        const localRes = await loginLocalTeamMember(cleanEmail, password);
+        if (!localRes.ok || !localRes.token || !localRes.user) {
+          appendAudit(
+            { id: 'anonymous', name: cleanEmail, role: 'patient' },
+            localRes.status === 429 ? 'LOGIN_LOCKED' : 'LOGIN_FAILED',
+            'auth',
+            'local_vault',
+            localRes.status === 429
+              ? `Blocked sign-in attempt for ${cleanEmail} (lockout active).`
+              : `Rejected unauthorized sign-in attempt for ${cleanEmail}.`,
+            'warning'
+          );
+          return { ok: false, error: localRes.error ?? 'Access denied. Invalid team credentials.' };
+        }
+        applyVerifiedServerSession(
+          localRes.token,
+          localRes.user,
+          `${localRes.user.name} authenticated via PBKDF2-SHA256 browser vault credentials.`
+        );
+        notify(`Welcome back, ${localRes.user.name}.`);
+        return { ok: true };
+      }
       try {
         const res = await fetch('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: cleanEmail, password }),
         });
+        if (isMissingApiResponse(res)) {
+          // Static host without server.ts: switch to browser vault mode (never on 401/403/429!)
+          setAuthMode('local');
+          setAuthConfigured(isLocalTeamConfigured());
+          if (!isLocalTeamConfigured()) {
+            return {
+              ok: false,
+              error: 'No password has been set on this browser yet. Please create your private team password first.',
+            };
+          }
+          const localRes = await loginLocalTeamMember(cleanEmail, password);
+          if (!localRes.ok || !localRes.token || !localRes.user) {
+            return { ok: false, error: localRes.error ?? 'Access denied. Invalid team credentials.' };
+          }
+          applyVerifiedServerSession(
+            localRes.token,
+            localRes.user,
+            `${localRes.user.name} authenticated via PBKDF2-SHA256 browser vault credentials.`
+          );
+          notify(`Welcome back, ${localRes.user.name}.`);
+          return { ok: true };
+        }
         const contentType = res.headers.get('content-type') ?? '';
         const isJson = contentType.includes('application/json');
         const data = isJson
@@ -445,12 +551,6 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
             })
           : {};
         if (!res.ok || !isJson || !data.token || !data.user) {
-          if (!isJson && (res.status === 404 || res.status === 405 || res.status >= 500)) {
-            return {
-              ok: false,
-              error: `Backend auth server is unavailable on this URL (HTTP ${res.status}). Open the Development App URL or re-publish the app so the server runs.`,
-            };
-          }
           appendAudit(
             { id: 'anonymous', name: cleanEmail, role: 'patient' },
             res.status === 429 ? 'LOGIN_LOCKED' : 'LOGIN_FAILED',
@@ -477,11 +577,11 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'Could not reach the authentication server.' };
       }
     },
-    [appendAudit, applyVerifiedServerSession, notify]
+    [appendAudit, applyVerifiedServerSession, authMode, notify]
   );
 
   const signOut = useCallback(() => {
-    if (authToken) {
+    if (authToken && authMode === 'server') {
       void fetch('/api/auth/logout', {
         method: 'POST',
         headers: { Authorization: `Bearer ${authToken}` },
@@ -501,7 +601,7 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
     setIsGroupLeader(false);
     setSession(null);
     setActiveSection('dashboard');
-  }, [appendAudit, authToken, session]);
+  }, [appendAudit, authMode, authToken, session]);
 
   const registerPatient = useCallback(
     (payload: RegisterPatientPayload): ActionResult<Patient> => {
@@ -1174,6 +1274,7 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
       openConsultationForQueue,
       authConfigured,
       authEnvLocked,
+      authMode,
       authToken,
       isGroupLeader,
       setupTeamAccess,
@@ -1211,6 +1312,7 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
       openConsultationForQueue,
       authConfigured,
       authEnvLocked,
+      authMode,
       authToken,
       isGroupLeader,
       setupTeamAccess,
