@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AuthScreen } from './components/AuthScreen';
 import { PublicBookingScreen } from './components/PublicBookingScreen';
 import { Layout } from './components/Layout';
 import { DashboardView } from './components/views/DashboardView';
@@ -26,40 +25,24 @@ function AppShell() {
     }
   });
 
-  if (!ready) {
+  if (!ready || !session) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#F5F7F8] dark:bg-[#0B1215]">
         <p className="text-sm font-medium text-slate-500 dark:text-slate-400">
-          Initializing PulseCare OPD...
+          Loading PulseCare OPD...
         </p>
       </div>
     );
   }
 
-  if (!session) {
-    if (showPublicBooking) {
-      return (
-        <PublicBookingScreen
-          onBackToLogin={() => {
-            setShowPublicBooking(false);
-            try {
-              const url = new URL(window.location.href);
-              url.searchParams.delete('book');
-              window.history.replaceState({}, '', url.toString());
-            } catch {
-              // ignore
-            }
-          }}
-        />
-      );
-    }
+  if (showPublicBooking) {
     return (
-      <AuthScreen
-        onOpenPublicBooking={() => {
-          setShowPublicBooking(true);
+      <PublicBookingScreen
+        onBackToLogin={() => {
+          setShowPublicBooking(false);
           try {
             const url = new URL(window.location.href);
-            url.searchParams.set('book', '1');
+            url.searchParams.delete('book');
             window.history.replaceState({}, '', url.toString());
           } catch {
             // ignore
@@ -72,7 +55,18 @@ function AppShell() {
   const effectiveSection = canAccessSection(session.role, activeSection) ? activeSection : 'dashboard';
 
   return (
-    <Layout>
+    <Layout
+      onOpenPublicBooking={() => {
+        setShowPublicBooking(true);
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set('book', '1');
+          window.history.replaceState({}, '', url.toString());
+        } catch {
+          // ignore
+        }
+      }}
+    >
       {effectiveSection === 'dashboard' && <DashboardView />}
       {effectiveSection === 'queue' && <QueueView />}
       {effectiveSection === 'patients' && <PatientsView />}

@@ -7,7 +7,6 @@ import {
   FileText,
   GraduationCap,
   LayoutDashboard,
-  LogOut,
   Menu,
   Moon,
   Pill,
@@ -20,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useOpd } from '../store/opdStore';
-import type { NavSection } from '../types/opd';
+import type { NavSection, UserRole } from '../types/opd';
 import { canAccessSection, ROLE_LABELS } from '../utils/security';
 import { Avatar } from './Avatar';
 
@@ -127,8 +126,14 @@ const NAV_ITEMS: NavItem[] = [
   },
 ];
 
-export function Layout({ children }: { children: React.ReactNode }) {
-  const { session, activeSection, navigate, signOut, darkMode, toggleDarkMode, db, toast, dismissToast } = useOpd();
+export function Layout({
+  children,
+  onOpenPublicBooking,
+}: {
+  children: React.ReactNode;
+  onOpenPublicBooking?: () => void;
+}) {
+  const { session, activeSection, navigate, switchWorkspaceRole, darkMode, toggleDarkMode, db, toast, dismissToast } = useOpd();
   const [moreOpen, setMoreOpen] = useState(false);
 
   if (!session) return null;
@@ -223,7 +228,24 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <p className="text-[11px] text-teal-700 dark:text-teal-400 font-medium truncate">{ROLE_LABELS[session.role]}</p>
             </div>
           </div>
-          <div className="mt-1 flex items-center gap-1">
+          <div className="mt-1.5 px-1">
+            <label htmlFor="sidebar-role-switch" className="block text-[10px] font-semibold text-slate-400 uppercase tracking-wide mb-1">
+              Switch Role View
+            </label>
+            <select
+              id="sidebar-role-switch"
+              value={session.role}
+              onChange={(e) => switchWorkspaceRole(e.target.value as UserRole)}
+              className="w-full h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#091117] text-xs font-medium text-slate-800 dark:text-slate-200"
+            >
+              <option value="admin">Clinic Admin (Talha)</option>
+              <option value="doctor">Physician (Hooria)</option>
+              <option value="receptionist">Front Desk (Manzar)</option>
+              <option value="pharmacist">Pharmacy / Lab (Shifa)</option>
+              <option value="patient">Patient Portal</option>
+            </select>
+          </div>
+          <div className="mt-2 flex items-center gap-1">
             <button
               type="button"
               onClick={toggleDarkMode}
@@ -233,14 +255,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
               {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
               <span>{darkMode ? 'Light' : 'Dark'}</span>
             </button>
-            <button
-              type="button"
-              onClick={signOut}
-              className="flex-1 flex items-center justify-center gap-1.5 h-9 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-rose-50 hover:text-rose-700 dark:hover:bg-rose-950/40 dark:hover:text-rose-400 transition-colors"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Sign Out</span>
-            </button>
+            {onOpenPublicBooking && (
+              <button
+                type="button"
+                onClick={onOpenPublicBooking}
+                className="flex-1 flex items-center justify-center gap-1.5 h-9 rounded-lg text-xs font-medium text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/40 transition-colors whitespace-nowrap"
+              >
+                <CalendarDays className="w-3.5 h-3.5" />
+                <span>Booking</span>
+              </button>
+            )}
           </div>
         </div>
       </aside>
@@ -402,18 +426,40 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 );
               })}
             </div>
-            <div className="p-4 border-t border-slate-100 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  signOut();
-                }}
-                className="w-full min-h-[46px] flex items-center justify-center gap-2 rounded-xl border border-rose-200 dark:border-rose-900 text-sm font-semibold text-rose-700 dark:text-rose-400"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>Sign Out</span>
-              </button>
+            <div className="p-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+              <div>
+                <label htmlFor="mobile-role-switch" className="block text-[10px] font-semibold text-slate-400 uppercase tracking-wide mb-1">
+                  Switch Role View
+                </label>
+                <select
+                  id="mobile-role-switch"
+                  value={session.role}
+                  onChange={(e) => {
+                    switchWorkspaceRole(e.target.value as UserRole);
+                    setMoreOpen(false);
+                  }}
+                  className="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#091117] text-sm font-medium text-slate-800 dark:text-slate-200"
+                >
+                  <option value="admin">Clinic Admin (Talha)</option>
+                  <option value="doctor">Physician (Hooria)</option>
+                  <option value="receptionist">Front Desk (Manzar)</option>
+                  <option value="pharmacist">Pharmacy / Lab (Shifa)</option>
+                  <option value="patient">Patient Portal</option>
+                </select>
+              </div>
+              {onOpenPublicBooking && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onOpenPublicBooking();
+                  }}
+                  className="w-full min-h-[46px] flex items-center justify-center gap-2 rounded-xl border border-teal-200 dark:border-teal-800 bg-teal-50/70 dark:bg-teal-950/30 text-sm font-semibold text-teal-700 dark:text-teal-300"
+                >
+                  <CalendarDays className="w-4 h-4" />
+                  <span>Public Patient Booking</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

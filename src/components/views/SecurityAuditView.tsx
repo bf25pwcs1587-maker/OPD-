@@ -1,15 +1,14 @@
 import React, { useRef, useState } from 'react';
-import { CheckCircle2, Download, Lock, RotateCcw, ShieldAlert, ShieldCheck, Upload } from 'lucide-react';
+import { CheckCircle2, Download, RotateCcw, ShieldAlert, ShieldCheck, Upload } from 'lucide-react';
 import { useOpd } from '../../store/opdStore';
 import { formatShortTime } from '../../utils/clinical';
 import { ROLE_LABELS, ROLE_PERMISSIONS, verifyAuditChain, type AuditVerificationResult } from '../../utils/security';
 import type { UserRole } from '../../types/opd';
-import { TeamAccessPanel } from './TeamAccessPanel';
 
 const ROLES_LIST: UserRole[] = ['admin', 'doctor', 'receptionist', 'pharmacist', 'patient'];
 
 export function SecurityAuditView() {
-  const { db, exportBackupJson, importBackupJson, resetDemoData, signOut } = useOpd();
+  const { db, exportBackupJson, importBackupJson, resetDemoData } = useOpd();
   const [verifyResult, setVerifyResult] = useState<AuditVerificationResult | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [severityFilter, setSeverityFilter] = useState<'all' | 'info' | 'warning' | 'security'>('all');
@@ -77,14 +76,6 @@ export function SecurityAuditView() {
             <ShieldCheck className="w-4 h-4" />
             <span>{verifying ? 'Verifying...' : 'Verify Chain Integrity'}</span>
           </button>
-          <button
-            type="button"
-            onClick={signOut}
-            className="h-10 px-4 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            <Lock className="w-3.5 h-3.5" />
-            <span>Lock Session</span>
-          </button>
         </div>
       </div>
 
@@ -121,14 +112,14 @@ export function SecurityAuditView() {
       {/* Safeguards Summary Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-[#111A1E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-500">Credential Hashing</p>
-          <p className="font-display text-sm font-bold text-slate-900 dark:text-white mt-1">Server scrypt</p>
-          <p className="text-[11px] text-slate-500 mt-0.5">6-member strict allowlist</p>
+          <p className="text-xs text-slate-500">Access Mode</p>
+          <p className="font-display text-sm font-bold text-slate-900 dark:text-white mt-1">Open Workspace</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">No password required</p>
         </div>
         <div className="bg-white dark:bg-[#111A1E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-500">Session Storage</p>
-          <p className="font-display text-sm font-bold text-slate-900 dark:text-white mt-1">Memory Only</p>
-          <p className="text-[11px] text-slate-500 mt-0.5">15 min inactivity auto-lock</p>
+          <p className="text-xs text-slate-500">Role Switcher</p>
+          <p className="font-display text-sm font-bold text-slate-900 dark:text-white mt-1">5 RBAC Views</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">Switch anytime in sidebar</p>
         </div>
         <div className="bg-white dark:bg-[#111A1E] border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-500">Input Protection</p>
@@ -141,9 +132,6 @@ export function SecurityAuditView() {
           <p className="text-[11px] text-slate-500 mt-0.5">Append-only chain</p>
         </div>
       </div>
-
-      {/* Group Leader only: 6-member authorized access management */}
-      <TeamAccessPanel />
 
       {/* Audit Log Table */}
       <section className="bg-white dark:bg-[#111A1E] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">

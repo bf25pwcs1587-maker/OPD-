@@ -121,6 +121,7 @@ interface OpdContextValue {
   isGroupLeader: boolean;
   setupTeamAccess: (password: string) => Promise<ActionResult>;
   signInWithCredentials: (email: string, password: string) => Promise<ActionResult>;
+  switchWorkspaceRole: (role: UserRole) => void;
   signOut: () => void;
   registerPatient: (payload: RegisterPatientPayload) => ActionResult<Patient>;
   updatePatient: (id: string, updates: Partial<Pick<Patient, 'fullName' | 'age' | 'gender' | 'phone' | 'email' | 'address' | 'bloodGroup' | 'allergies' | 'emergencyContact'>>) => ActionResult;
@@ -199,7 +200,7 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
 
   const toggleDarkMode = useCallback(() => setDarkMode((d) => !d), []);
 
-  // Hydrate local clinic store & check server lock status; NO URL auto-login bypass allowed
+  // Hydrate local clinic store & open directly as Talha Mahmood (no password required)
   useEffect(() => {
     let cancelled = false;
     async function init() {
@@ -208,71 +209,32 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
         loaded = await buildSeedDatabase();
         saveStoredDb(loaded);
       }
-      if (!cancelled) setDb(loaded);
-
-      try {
-        const res = await fetch('/api/auth/status', { cache: 'no-store' });
-        if (isMissingApiResponse(res)) {
-          if (!cancelled) {
-            setAuthMode('local');
-            setAuthConfigured(isLocalTeamConfigured());
-            setAuthEnvLocked(false);
-          }
-        } else if (res.ok) {
-          const data = (await res.json()) as { configured?: boolean; envLocked?: boolean };
-          if (!cancelled) {
-            setAuthMode('server');
-            setAuthConfigured(Boolean(data.configured));
-            setAuthEnvLocked(Boolean(data.envLocked));
-          }
-        } else if (!cancelled) {
-          setAuthMode('server');
-          setAuthConfigured(true);
-        }
-      } catch {
-        if (!cancelled) {
-          setAuthMode('local');
-          setAuthConfigured(isLocalTeamConfigured());
-          setAuthEnvLocked(false);
-        }
-      }
-
-      if (!cancelled) setReady(true);
+      if (cancelled) return;
+      setDb(loaded);
+      const now = Date.now();
+      setAuthMode('local');
+      setAuthConfigured(true);
+      setAuthEnvLocked(false);
+      setAuthToken('open-workspace');
+      setIsGroupLeader(true);
+      setSession({
+        userId: 'team_talha',
+        name: 'Talha Mahmood',
+        email: 'talha@pulsecare.opd',
+        role: 'admin',
+        title: 'Group Leader & Lead Architect',
+        department: 'Administration & Security',
+        sessionToken: 'open-workspace',
+        startedAt: now,
+        lastActivityAt: now,
+      });
+      setReady(true);
     }
     init();
     return () => {
       cancelled = true;
     };
   }, []);
-
-  // Idle session auto-lock (security safeguard)
-  useEffect(() => {
-    if (!session) return;
-    const touch = () => {
-      setSession((prev) => (prev ? { ...prev, lastActivityAt: Date.now() } : null));
-    };
-    const interval = window.setInterval(() => {
-      if (Date.now() - session.lastActivityAt > SESSION_TIMEOUT_MS) {
-        if (authToken) {
-          void fetch('/api/auth/logout', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${authToken}` },
-          }).catch(() => {});
-        }
-        setAuthToken(null);
-        setIsGroupLeader(false);
-        setSession(null);
-        notify('Session locked after 15 minutes of inactivity.', 'info');
-      }
-    }, 30000);
-    window.addEventListener('pointerdown', touch, { passive: true });
-    window.addEventListener('keydown', touch, { passive: true });
-    return () => {
-      window.clearInterval(interval);
-      window.removeEventListener('pointerdown', touch);
-      window.removeEventListener('keydown', touch);
-    };
-  }, [authToken, session, notify]);
 
   // Append a SHA-256 hash-chained audit entry asynchronously (serialized via promise queue)
   const appendAudit = useCallback(
@@ -580,28 +542,80 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
     [appendAudit, applyVerifiedServerSession, authMode, notify]
   );
 
+  const switchWorkspaceRole = useCallback(
+    (role: UserRole) => {
+      const profiles: Record<
+        UserRole,
+        { id: string; name: string; email: string; title: string; department: string; isLeader: boolean; linkedDoctorId?: string; linkedPatientId?: string }
+      > = {
+        admin: {
+          id: 'team_talha',
+          name: 'Talha Mahmood',
+          email: 'talha@pulsecare.opd',
+          title: 'Group Leader & Lead Architect',
+          department: 'Administration & Security',
+          isLeader: true,
+        },
+        doctor: {
+          id: 'team_hooria',
+          name: 'Hooria Bibi',
+          email: 'hooria@pulsecare.opd',
+          title: 'Clinical Workflow Engineer',
+          department: 'General Medicine',
+          isLeader: false,
+          linkedDoctorId: 'doc_sana',
+        },
+        receptionist: {
+          id: 'team_manzar',
+          name: 'Manzar',
+          email: 'manzar@pulsecare.opd',
+          title: 'Queue & Systems Engineer',
+          department: 'Reception & Triage',
+          isLeader: false,
+        },
+        pharmacist: {
+          id: 'team_shifa',
+          name: 'Shifa',
+          email: 'shifa@pulsecare.opd',
+          title: 'Billing & Operations Developer',
+          department: 'Pharmacy & Diagnostics',
+          isLeader: false,
+        },
+        patient: {
+          id: 'pat_portal',
+          name: 'Usman Raza',
+          email: 'patient@pulsecare.opd',
+          title: 'Outpatient Portal View',
+          department: 'Outpatient',
+          isLeader: false,
+          linkedPatientId: 'pat_1001',
+        },
+      };
+      const p = profiles[role];
+      const now = Date.now();
+      setIsGroupLeader(p.isLeader);
+      setSession({
+        userId: p.id,
+        name: p.name,
+        email: p.email,
+        role,
+        title: p.title,
+        department: p.department,
+        linkedDoctorId: p.linkedDoctorId,
+        linkedPatientId: p.linkedPatientId,
+        sessionToken: 'open-workspace',
+        startedAt: now,
+        lastActivityAt: now,
+      });
+      setActiveSection('dashboard');
+      notify(`Switched workspace to ${p.name} (${role}).`, 'info');
+    },
+    [notify]
+  );
+
   const signOut = useCallback(() => {
-    if (authToken && authMode === 'server') {
-      void fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
-      }).catch(() => {});
-    }
-    if (session) {
-      appendAudit(
-        { id: session.userId, name: session.name, role: session.role },
-        'LOGOUT',
-        'auth',
-        session.userId,
-        `${session.name} signed out and cleared in-memory session token.`,
-        'security'
-      );
-    }
-    setAuthToken(null);
-    setIsGroupLeader(false);
-    setSession(null);
-    setActiveSection('dashboard');
-  }, [appendAudit, authMode, authToken, session]);
+    switchWorkspaceRole('admin');
+  }, [switchWorkspaceRole]);
 
   const registerPatient = useCallback(
     (payload: RegisterPatientPayload): ActionResult<Patient> => {
@@ -1279,6 +1293,7 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
       isGroupLeader,
       setupTeamAccess,
       signInWithCredentials,
+      switchWorkspaceRole,
       signOut,
       registerPatient,
       updatePatient,
@@ -1317,6 +1332,7 @@ export function OpdProvider({ children }: { children: React.ReactNode }) {
       isGroupLeader,
       setupTeamAccess,
       signInWithCredentials,
+      switchWorkspaceRole,
       signOut,
       registerPatient,
       updatePatient,

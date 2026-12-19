@@ -5,7 +5,6 @@ import {
   CalendarDays,
   CheckCircle2,
   Clock,
-  Lock,
   Moon,
   Printer,
   Stethoscope,
@@ -239,24 +238,25 @@ export function PublicBookingScreen({ onBackToLogin }: PublicBookingScreenProps)
   return (
     <div className="min-h-screen flex flex-col bg-[#F2F7FA] app-canvas dark:bg-[#091117] text-slate-900 dark:text-slate-100">
       {/* Clean 3-Zone Header */}
-      <header className="relative flex items-center justify-between gap-4 px-5 lg:px-10 h-16 border-b border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-[#0E171E]/90 backdrop-blur-md">
-        <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
+      <header className="relative flex items-center justify-between gap-2 sm:gap-4 px-4 sm:px-5 lg:px-10 h-16 border-b border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-[#0E171E]/90 backdrop-blur-md">
+        <div className="flex items-center gap-2 sm:gap-2.5 whitespace-nowrap shrink-0">
           <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-teal-500 via-cyan-600 to-blue-600 text-white flex items-center justify-center shadow-sm">
             <Activity className="w-4 h-4" />
           </div>
-          <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+          <span className="font-display text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white">
             PulseCare OPD
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={onBackToLogin}
-            className="h-9 px-3.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/60 hover:border-teal-500 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap"
+            className="h-9 px-2.5 sm:px-3.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800/60 hover:border-teal-500 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap"
           >
-            <Lock className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-            <span>Staff Sign In</span>
+            <Activity className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+            <span className="sm:hidden">Dashboard</span>
+            <span className="hidden sm:inline">Open Dashboard</span>
           </button>
           <button
             type="button"
@@ -290,7 +290,7 @@ export function PublicBookingScreen({ onBackToLogin }: PublicBookingScreenProps)
             className="text-xs font-semibold text-teal-700 dark:text-teal-300 hover:underline inline-flex items-center gap-1 self-start sm:self-auto"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Portal</span>
+            <span>Back to Dashboard</span>
           </button>
         </div>
 
